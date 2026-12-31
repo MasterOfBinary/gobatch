@@ -230,3 +230,40 @@ func TestTransform_Process(t *testing.T) {
 		}
 	})
 }
+
+func TestTransform_StopOnErrorDoesNotForwardRawTail(t *testing.T) {
+	bad := errors.New("bad input")
+	transform := &Transform[int]{
+		StopOnError: true,
+		Func: func(v int) (int, error) {
+			if v == 2 {
+				return 0, bad
+			}
+			return v * 10, nil
+		},
+	}
+	previous := errors.New("already failed")
+	items := []*batch.Item[int]{{Data: 1}, {Data: 2}, {Data: 3}, {Data: 4, Error: previous}}
+	results, err := transform.Process(context.Background(), items)
+	if err != bad || results[1].Error != bad || results[3].Error != previous {
+		t.Fatal("expected transform failure and earlier errors to survive")
+	}
+
+	// Like Batch, pass the returned items to the next processor even
+	// in the presence of a processor-wide error.
+	out := make(chan int, len(items))
+	sink := &Channel[int]{Output: out}
+	if _, err := sink.Process(context.Background(), results); err != nil {
+		t.Fatal(err)
+	}
+	close(out)
+	if got := <-out; got != 10 {
+		t.Fatalf("transformed prefix = %d, want 10", got)
+	}
+	if raw, ok := <-out; ok {
+		t.Errorf("untransformed value %d reached the output", raw)
+	}
+	if results[2].Error == nil || results[2].Data != 3 {
+		t.Error("skipped tail must retain data and report failure")
+	}
+}

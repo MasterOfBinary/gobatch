@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -152,4 +153,56 @@ func TestChannel_Read(t *testing.T) {
 			t.Errorf("expected buffer size %d, got %d", bufSize, cap(out))
 		}
 	})
+}
+
+// Fill the output, then prove the source has already taken a second item
+// from the producer before cancelling. The producer cannot retry it safely.
+func TestChannel_CancelWithPendingItem(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	input := make(chan int)
+	out, errs := (&Channel[int]{Input: input, BufferSize: 1}).Read(ctx)
+	input <- 1
+	input <- 2
+	cancel()
+
+	// Cancellation must finish even if the consumer has stopped reading.
+	select {
+	case err := <-errs:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("took two items, buffered %d, lost the pending item without a cancellation error: %v", len(out), err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("source stuck forwarding to a full output")
+	}
+	if _, ok := <-errs; ok {
+		t.Fatal("unexpected extra error")
+	}
+	if got := <-out; got != 1 {
+		t.Fatalf("first item = %d, want 1", got)
+	}
+	if _, ok := <-out; ok {
+		t.Fatal("unexpected extra item")
+	}
+}
+
+func TestChannel_NoReadAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// Both the input and ctx.Done are ready. A single select between
+	// them would randomly consume an item in about half the reads.
+	input := make(chan int, 1)
+	input <- 1
+	for i := 0; i < 64; i++ {
+		out, errs := (&Channel[int]{Input: input}).Read(ctx)
+		for range out {
+			t.Fatal("forwarded input despite pre-cancelled context")
+		}
+		for err := range errs {
+			t.Fatal(err)
+		}
+		if len(input) == 0 {
+			t.Fatal("removed input despite pre-cancelled context")
+		}
+	}
 }
