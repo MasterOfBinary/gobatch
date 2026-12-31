@@ -8,6 +8,10 @@ Note: This project is in early development. The API may change without warning i
 
 ## [Unreleased]
 
+### Fixed
+
+- `processor.Transform` with `StopOnError` marks the items after the failure as skipped by setting their `Error`. They used to continue down the pipeline untransformed and without an error, so `processor.Channel` could emit raw input as if it were output.
+
 ## [0.5.0] - 2026-02-15
 
 This release introduces a hard switch to generics across the public API.

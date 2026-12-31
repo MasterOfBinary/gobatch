@@ -2,6 +2,7 @@ package processor
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/MasterOfBinary/gobatch/batch"
 )
@@ -18,7 +19,10 @@ type Transform[T any] struct {
 	Func TransformFunc[T]
 
 	// StopOnError determines whether to stop processing items after a transformation error.
-	// If true, the processor will return an error and stop after the first transformation failure.
+	// If true, the first transformation failure is returned both as a
+	// processor error and on the item. Remaining items in this batch are
+	// marked as skipped unless they already carry an error. Later stages
+	// still run and should skip items with errors.
 	// If false, items with transformation errors will have their Error field set but processing continues.
 	// Default is false (continue processing).
 	StopOnError bool
@@ -31,7 +35,7 @@ func (p *Transform[T]) Process(_ context.Context, items []*batch.Item[T]) ([]*ba
 		return items, nil
 	}
 
-	for _, item := range items {
+	for i, item := range items {
 		if item.Error != nil {
 			// Skip items that already have errors
 			continue
@@ -42,6 +46,12 @@ func (p *Transform[T]) Process(_ context.Context, items []*batch.Item[T]) ([]*ba
 			item.Error = err
 
 			if p.StopOnError {
+				// Downstream stages must not mistake the raw tail for output.
+				for _, skipped := range items[i+1:] {
+					if skipped.Error == nil {
+						skipped.Error = fmt.Errorf("transform: skipped item %d after failure on item %d", skipped.ID, item.ID)
+					}
+				}
 				return items, err
 			}
 		} else {
